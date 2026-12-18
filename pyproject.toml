@@ -1,0 +1,42 @@
+[project]
+name = "sherpa-sensevoice-api"
+version = "0.1.0"
+description = "Sherpa-ONNX SenseVoice Cantonese STT server with HTTP API and Wyoming protocol"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+    "python-multipart>=0.0.9",
+    "numpy",
+    "sherpa-onnx",
+    "wyoming",
+    "huggingface_hub",
+    "opencc-python-reimplemented",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "httpx>=0.27",
+    "mypy>=1.10",
+    "ruff>=0.5",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+exclude = [".venv", "model"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+files = ["sensevoice_engine.py", "api_server.py", "wyoming_sherpa_sensevoice.py", "download_model.py"]
