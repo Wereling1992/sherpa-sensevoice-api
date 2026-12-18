@@ -16,7 +16,7 @@
 |---|---|---|
 | Engine 核心 = `sherpa_onnx.OfflineRecognizer.from_sense_voice(model, tokens, num_threads, use_itn, debug)`；音訊 `int16 bytes → np.frombuffer → /32768.0 float32 → stream.accept_waveform(sample_rate, waveform) → decode_stream → stream.result.text` | `wyoming_sherpa_sensevoice.py` L60–75、L150–160 | 抽成一個共用 module，兩個入口（Wyoming／HTTP）同一條 engine path |
 | 剝標籤 = `re.sub(r'<\|.*?\|>', '', text).strip()`；OpenCC 對照表：`zh-tw→s2twp`、`zh-hant→s2t`、`zh-hk→s2hk`、`yue→s2hk`、`yue-hk→s2hk`、`yue-hant→s2t`；另有 `-tc`／`-sc` 全域覆寫 | 同上 L28–38、L78–80 | **照抄唔重寫**，搬入共用 module；emotion 模式要喺剝標籤「之前」先抽 tag |
-| 模型 = HF `csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09`，下載 `model.int8.onnx` + `tokens.txt` 兩個檔到 `/app/model`（規格卡標約 700MB，Phase 1 實際量度覆核） | `download_model.py`、`Dockerfile` | 下載機制原封保留，volume 持久化 |
+| 模型 = HF `csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09`，下載 `model.int8.onnx` + `tokens.txt` 兩個檔到 `/app/model`（規格卡標約 700MB；**2026-12-18 實測：`model.int8.onnx` 237,115,547 bytes ≈ 226.1 MiB、`tokens.txt` 315,894 bytes**） | `download_model.py`、`Dockerfile` | 下載機制原封保留，volume 持久化 |
 | 上游 image：`python:3.11-slim-bookworm` + `libgomp1` + pip `numpy sherpa-onnx wyoming huggingface_hub opencc-python-reimplemented`；`/app/model` `chmod 777`；port 10300 | `Dockerfile` | 跟用但修正 777（改非 root owner）；API 加 FastAPI/uvicorn |
 | ⚠️ 上游 `.github/workflows/docker-publish.yml` 會喺 push main／tag `v*` 時**自動 build + push Docker image** | `.github/workflows/` | **新 repo 必須刪除或停用此 workflow**，否則違反「零自動 push／推 Docker Hub」禁區 |
 | MIT License，Copyright (c) 2026 Quintus Leung | `LICENSE` | 保留 LICENSE + README 註明上游出處；SenseVoice/sherpa-onnx attribution 照上游保留 |

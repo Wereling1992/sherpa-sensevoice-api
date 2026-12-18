@@ -1,0 +1,16 @@
+services:
+  sherpa-sensevoice:
+    build: .
+    image: sherpa-sensevoice-api:0.1.0
+    container_name: sherpa-sensevoice-api
+    ports:
+      - "8000:8000"    # HTTP API
+      - "10300:10300"  # Wyoming (used when SERVER_MODE=wyoming)
+    volumes:
+      - ./model:/app/model
+    environment:
+      SERVER_MODE: api
+      MODEL_REPO: csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09
+      NUM_THREADS: "4"
+      ASR_MAX_CONCURRENCY: "1"
+    restart: unless-stopped

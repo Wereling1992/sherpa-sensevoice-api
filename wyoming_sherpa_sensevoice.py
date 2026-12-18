@@ -1,39 +1,28 @@
+import argparse
 import asyncio
 import logging
-import numpy as np
-import sherpa_onnx
 import os
-import argparse
-import re
 from typing import Optional
 
 import opencc
-
+import sherpa_onnx
 from wyoming.asr import Transcribe, Transcript
 from wyoming.audio import AudioChunk, AudioStart, AudioStop
 from wyoming.event import Event
+from wyoming.info import AsrModel, AsrProgram, Attribution, Describe, Info
 from wyoming.server import AsyncEventHandler, AsyncServer
-from wyoming.info import Describe, Info, AsrModel, AsrProgram, Attribution
+
+from sensevoice_engine import (
+    _ALL_LANGUAGES,
+    _OPENCC_CONVERTERS,
+    SenseVoiceEngine,
+    pcm16_to_float32,
+    select_opencc_converter,
+)
 
 # Configure logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 _LOGGER = logging.getLogger(__name__)
-
-# OpenCC converters for Traditional Chinese variants.
-# Keyed by language code; values are (converter, base_language) pairs.
-# base_language is the underlying SenseVoice language to use for recognition.
-_OPENCC_CONVERTERS: dict[str, tuple[opencc.OpenCC, str]] = {
-    "zh-tw":   (opencc.OpenCC("s2twp"), "zh"),  # Taiwan Traditional + phrase conversion
-    "zh-hant": (opencc.OpenCC("s2t"),   "zh"),  # Generic Traditional Chinese
-    "zh-hk":   (opencc.OpenCC("s2hk"),  "zh"),  # Hong Kong Traditional
-    "yue":     (opencc.OpenCC("s2hk"),  "yue"), # Cantonese (Hong Kong)
-    "yue-hk":  (opencc.OpenCC("s2hk"),  "yue"), # Cantonese (Hong Kong)
-    "yue-hant":(opencc.OpenCC("s2t"),   "yue"), # Cantonese in Traditional
-}
-
-# All languages including Traditional Chinese variants
-_ALL_LANGUAGES = ["zh-TW", "zh-Hant", "zh-HK", "yue-HK", "yue-Hant",
-                  "zh", "zh-CN", "zh-Hans", "yue", "en", "en-US", "en-GB", "ja", "ko"]
 
 class SherpaSenseVoiceHandler(AsyncEventHandler):
     """Handles Wyoming events for Sherpa-ONNX SenseVoice STT."""
@@ -43,33 +32,38 @@ class SherpaSenseVoiceHandler(AsyncEventHandler):
                  *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.recognizer = recognizer
+        self.engine = SenseVoiceEngine(recognizer)
         self.chinese_script_override = chinese_script_override  # "tc", "sc", or None
         self.audio_data = bytearray()
         self.sample_rate = 16000 # Default Wyoming sample rate
         self._opencc_converter: Optional[opencc.OpenCC] = None
+        self._request_language: Optional[str] = None
 
     async def handle_event(self, event: Event) -> bool:
         if Transcribe.is_type(event.type):
             transcribe = Transcribe.from_event(event)
             lang = (transcribe.language or "").lower()
+            self._request_language = transcribe.language
 
             if self.chinese_script_override == "tc":
                 # Force Traditional Chinese output
-                conv_entry = _OPENCC_CONVERTERS.get(lang)
-                self._opencc_converter = conv_entry[0] if conv_entry else opencc.OpenCC("s2t")
+                self._opencc_converter = select_opencc_converter(transcribe.language, "tc")
                 _LOGGER.info("Received Transcribe request (lang=%s, forced Traditional Chinese)", transcribe.language)
             elif self.chinese_script_override == "sc":
                 # Force Simplified Chinese output (convert Traditional → Simplified)
-                self._opencc_converter = opencc.OpenCC("t2s")
+                self._opencc_converter = select_opencc_converter(transcribe.language, "sc")
                 _LOGGER.info("Received Transcribe request (lang=%s, forced Simplified Chinese)", transcribe.language)
             else:
                 conv_entry = _OPENCC_CONVERTERS.get(lang)
-                self._opencc_converter = conv_entry[0] if conv_entry else None
+                self._opencc_converter = select_opencc_converter(transcribe.language, None)
                 if conv_entry:
-                    _LOGGER.info("Received Transcribe request (lang=%s, will convert to Traditional Chinese)", transcribe.language)
+                    _LOGGER.info(
+                        "Received Transcribe request (lang=%s, will convert to Traditional Chinese)",
+                        transcribe.language,
+                    )
                 else:
                     _LOGGER.info("Received Transcribe request (lang=%s)", transcribe.language)
-            
+
         elif AudioStart.is_type(event.type):
             _LOGGER.info("Audio stream started")
             start = AudioStart.from_event(event)
@@ -82,31 +76,25 @@ class SherpaSenseVoiceHandler(AsyncEventHandler):
 
         elif AudioStop.is_type(event.type):
             _LOGGER.info(f"Audio stream stopped. Processing {len(self.audio_data)} bytes...")
-            
+
             # Convert PCM bytes to float32 numpy array normalized to [-1, 1]
-            audio_np = np.frombuffer(self.audio_data, dtype=np.int16).astype(np.float32) / 32768.0
-            
+            audio_np = pcm16_to_float32(self.audio_data)
+
             # Run inference
             try:
-                stream = self.recognizer.create_stream()
-                stream.accept_waveform(sample_rate=self.sample_rate, waveform=audio_np)
-                self.recognizer.decode_stream(stream)
-                text = stream.result.text.strip()
-                
-                # SenseVoice often includes language/emotion tags like <|yue|>, <|HAPPY|>, etc.
-                text = re.sub(r'<\|.*?\|>', '', text).strip()
-
-                # Convert Simplified Chinese to Traditional Chinese if requested
-                if self._opencc_converter and text:
-                    text = self._opencc_converter.convert(text)
-                    _LOGGER.info(f"OpenCC converted: {text}")
+                text, _tag_info = self.engine.transcribe_waveform(
+                    audio_np,
+                    sample_rate=self.sample_rate,
+                    language=self._request_language,
+                    chinese_script_override=self.chinese_script_override,
+                )
 
                 _LOGGER.info(f"Transcription: {text}")
                 await self.write_event(Transcript(text=text).event())
             except Exception as e:
                 _LOGGER.error(f"Inference failed: {e}")
                 await self.write_event(Transcript(text="").event())
-            
+
             # Close connection after transcription
             return False
 
@@ -162,14 +150,14 @@ async def main():
         _LOGGER.error("Model or tokens file not found!")
         return
 
-    recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
-        model=args.model,
-        tokens=args.tokens,
+    engine = SenseVoiceEngine.load(
+        args.model,
+        args.tokens,
         num_threads=args.num_threads,
         use_itn=args.use_itn,
-        debug=False
     )
     _LOGGER.info("Model loaded successfully")
+    recognizer = engine.recognizer
 
     chinese_script_override = None
     if args.traditional_chinese:
@@ -181,7 +169,7 @@ async def main():
 
     server = AsyncServer.from_uri(args.uri)
     _LOGGER.info(f"Ready! Listening on {args.uri}")
-    
+
     # We need a factory to pass the recognizer to the handler
     def handler_factory(*args_inner, **kwargs_inner):
         return SherpaSenseVoiceHandler(recognizer, chinese_script_override, *args_inner, **kwargs_inner)

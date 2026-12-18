@@ -26,12 +26,16 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
+markers = ["integration: requires Docker image with real model"]
 addopts = "-q"
 
 [tool.ruff]
 target-version = "py311"
 line-length = 120
-exclude = [".venv", "model"]
+# download_model.py is kept verbatim from upstream.
+exclude = [".venv", "model", "download_model.py"]
+force-exclude = true
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "W"]
@@ -39,4 +43,4 @@ select = ["E", "F", "I", "W"]
 [tool.mypy]
 python_version = "3.11"
 ignore_missing_imports = true
-files = ["sensevoice_engine.py", "api_server.py", "wyoming_sherpa_sensevoice.py", "download_model.py"]
+files = ["sensevoice_engine.py", "api_server.py", "wyoming_sherpa_sensevoice.py"]
