@@ -20,7 +20,7 @@ Documentation is also available in [繁體中文](README.zh-HK.md).
 
 - **Three-in-one entrypoint:** `SERVER_MODE=all` is now the default. One process starts the FastAPI server on port `2068` and the Wyoming server on port `10300` on the same event loop, sharing one SenseVoice engine and one lock. `SERVER_MODE=api` and `SERVER_MODE=wyoming` remain for isolated tests or fallback.
 - **New OpenAI-compatible endpoint:** `POST /v1/audio/transcriptions` accepts WAV, MP3 and WebM uploads and returns `{"text": "..."}` (or plain text with `response_format=text`).
-- **New port `2068`:** the HTTP API moved from port `8000` to `2068` (port `8000` is now used by `apple-speech-api` on the same host). **This is a breaking change for v0.1.1 HTTP clients**; update your URLs and port mappings. Wyoming port `10300` is unchanged, so Home Assistant needs no change.
+- **New port `2068`:** the HTTP API moved from port `8000` to `2068`. **This is a breaking change for v0.1.1 HTTP clients**; update your URLs and port mappings. Wyoming port `10300` is unchanged, so Home Assistant needs no change.
 - **ffmpeg dependency:** the container now installs `ffmpeg` so MP3 and WebM recordings can be decoded to 16 kHz mono PCM. WAV still works without ffmpeg.
 - **Wyoming crash recovery:** in `all` mode a crashed Wyoming task is logged and restarted automatically without taking down the HTTP API.
 - **Health hint for ffmpeg:** if `ffmpeg` is missing, `/health` adds a `warning` field and the startup log mentions it; WAV uploads still work.
@@ -155,6 +155,7 @@ All settings are environment variables, so no configuration file is needed.
 | `NUM_THREADS` | `4` | CPU threads for inference |
 | `ASR_MAX_CONCURRENCY` | `1` | Reserved for future tuning. This version runs every request one at a time on a single engine lock shared by HTTP and Wyoming; a value above `1` logs a warning and still runs one at a time. |
 | `ASR_LOCK_TIMEOUT` | `60` | Seconds a request waits for the engine before returning HTTP 503 `server busy`. An invalid or non-positive value falls back to `60` with a warning. |
+| `USE_ITN` | `1` | `0`, `false` or `no` turns off inverse text normalization (number and punctuation formatting). Read by `api_server.py` when it starts; the container entrypoint always passes `--use-itn`, so Docker runs keep it on. |
 | `API_HOST` | `0.0.0.0` | Listen address for the HTTP API (intranet only) |
 | `API_PORT` | `2068` | Listen port for the HTTP API |
 | `WYOMING_PORT` | `10300` | Listen port for Wyoming in `all` / `wyoming` modes |
@@ -311,7 +312,7 @@ curl -s -X POST 'http://localhost:2068/asr?format=pcm&sample_rate=16000&emotion=
   --data-binary @audio.pcm
 ```
 
-A raw WAV body also works without a form, for example `curl --data-binary @sample.wav` with no form content type. For raw PCM, both `application/octet-stream` and curl's default `application/x-www-form-urlencoded` content type work.
+A raw WAV body also works, as long as the request is not sent as a form, for example `curl -H 'Content-Type: application/octet-stream' --data-binary @sample.wav`. With curl's default `application/x-www-form-urlencoded` content type the body is parsed as a form and you get `400 missing WAV file`; add the header above. Raw PCM is read from the body directly, so any content type works there.
 
 ### Error Responses (`/asr`)
 
@@ -339,6 +340,8 @@ Errors come back as JSON in the form `{"error":"..."}`.
   | `zh-TW` | `s2twp` (Taiwan Traditional with phrase conversion) |
   | `zh-Hant`, `yue-Hant` | `s2t` (generic Traditional) |
   | anything else, such as `en` | none, no conversion |
+
+  Note that `zh` is not a conversion profile: it skips conversion, and the model's own output is Simplified Chinese, so `zh` returns Simplified text. Use `zh-HK`, `yue-HK` or `zh-TW` when you need Traditional characters.
 
 - **Script overrides:** `TRADITIONAL_CHINESE=true` (or `1`) forces Traditional Chinese: it uses the profile for the language when there is one, otherwise `s2t`. `SIMPLIFIED_CHINESE=true` (or `1`) converts to Simplified with `t2s`. If both are set, Traditional wins.
 - **Emotion:** only returned by `/asr?emotion=true`. The seven tags are `HAPPY`, `SAD`, `ANGRY`, `NEUTRAL`, `FEARFUL`, `DISGUSTED`, `SURPRISED`; if none is found the value is `null`. The OpenAI-compatible endpoint never returns emotion.
@@ -376,10 +379,12 @@ Measured on an Apple M1 (16 GB) Apple Silicon build machine inside a `linux/arm6
 - **`400` with `missing WAV file`:** send the WAV as a multipart `file=` field, as a raw body, or use `?format=pcm` for raw PCM.
 - **`400` with `missing file field` on `/v1/audio/transcriptions`:** send a multipart form with `-F 'file=@sample.webm'`; a raw body is not accepted on the OpenAI endpoint.
 - **`400` with `ffmpeg failed to decode audio`:** the MP3/WebM file is corrupt or not audio; re-export it or convert to WAV.
+- **`400` with `empty PCM body` for an M4A or MP4 upload:** the upload is streamed into `ffmpeg` through a pipe, and MP4/M4A files often need seeking to read their index. Re-export with `-movflags +faststart`, or convert to WAV, MP3 or WebM.
 - **`400` with `format must be 'wav' or 'pcm'`:** only those two `format` values exist on `/asr`.
 - **`500 {"error":"inference failed"}`:** the engine threw an error; the details are in the logs and the server keeps running. Check `docker logs sherpa-sensevoice-api`.
 - **Container cannot write the model into `./model`:** the container runs as uid `1000`. Run `sudo chown -R 1000:1000 ./model`, or use a named volume as in the Docker command above.
 - **Health check is unhealthy after changing `API_PORT`:** the built-in check reads the container's `API_PORT` env var and probes `http://127.0.0.1:${API_PORT}/health` (default `2068`) in `all` / `api` modes. Make sure `API_PORT` matches the port uvicorn is listening on.
+- **Health check is unhealthy after changing `WYOMING_PORT`:** in `SERVER_MODE=wyoming` the built-in check connects to port `10300`, which is hard-coded in the Dockerfile. Leave `WYOMING_PORT` at `10300`, or override the health check.
 - **Home Assistant cannot reach the server:** use the Docker host's LAN IP and port `10300`, and make sure the container publishes `-p 10300:10300`. The default `SERVER_MODE=all` already runs Wyoming.
 - **Old v0.1.1 client gets connection refused:** the HTTP port changed from `8000` to `2068` in v0.2.0; update the base URL and port mapping.
 - **Model downloads again after recreating the container:** keep `/app/model` mounted on a volume.

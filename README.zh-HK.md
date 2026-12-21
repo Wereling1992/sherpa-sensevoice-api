@@ -20,7 +20,7 @@
 
 - **三合一入口：** `SERVER_MODE=all` 成為預設。同一個 process 喺同一 event loop 開 FastAPI（port `2068`）同 Wyoming server（port `10300`），共用同一個 SenseVoice engine 同 lock。`SERVER_MODE=api` 同 `SERVER_MODE=wyoming` 保留做隔離測試／後備。
 - **新 OpenAI-compatible endpoint：** `POST /v1/audio/transcriptions` 收 WAV、MP3、WebM，回 `{"text": "..."}`（`response_format=text` 就回純文字）。
-- **新 port `2068`：** HTTP API 由 port `8000` 改為 `2068`（port `8000` 已畀同機嘅 `apple-speech-api` 用）。**對 v0.1.1 嘅 HTTP client 係 breaking change**，記得改 URL 同 port mapping。Wyoming port `10300` 不變，Home Assistant 唔使改。
+- **新 port `2068`：** HTTP API 由 port `8000` 改為 `2068`。**對 v0.1.1 嘅 HTTP client 係 breaking change**，記得改 URL 同 port mapping。Wyoming port `10300` 不變，Home Assistant 唔使改。
 - **ffmpeg 依賴：** container 而家裝埋 `ffmpeg`，用嚟將 MP3／WebM 解碼成 16 kHz mono PCM。冇 ffmpeg 都仍然可以用 WAV。
 - **Wyoming crash 自動重啟：** `all` mode 下 Wyoming task 掛咗會寫 log 並自動重啟，唔會連累 HTTP API。
 - **ffmpeg 缺失提示：** 冇 `ffmpeg` 時 `/health` 會加 `warning` 欄位，啟動 log 亦會提示；WAV 上傳照常運作。
@@ -155,6 +155,7 @@ curl -s -X POST 'http://localhost:2068/v1/audio/transcriptions' \
 | `NUM_THREADS` | `4` | 推理用嘅 CPU 執行緒數 |
 | `ASR_MAX_CONCURRENCY` | `1` | 留畀日後調整。呢個版本 HTTP 同 Wyoming 共用單一 engine lock，逐個請求處理；設大過 `1` 只會寫 warning，實際仍然一次一個。 |
 | `ASR_LOCK_TIMEOUT` | `60` | 請求等 engine 嘅秒數，等唔到就回 HTTP 503 `server busy`。無效或非正值會 fallback 去 `60` 並寫 warning。 |
+| `USE_ITN` | `1` | `0`、`false` 或 `no` 關閉 ITN（數字同標點格式）。由 `api_server.py` 啟動時讀取；container entrypoint 一定傳 `--use-itn`，所以 Docker 運行時保持開啟。 |
 | `API_HOST` | `0.0.0.0` | HTTP API 監聽地址（只限內網） |
 | `API_PORT` | `2068` | HTTP API 監聽 port |
 | `WYOMING_PORT` | `10300` | `all`／`wyoming` mode 嘅 Wyoming 監聽 port |
@@ -311,7 +312,7 @@ curl -s -X POST 'http://localhost:2068/asr?format=pcm&sample_rate=16000&emotion=
   --data-binary @audio.pcm
 ```
 
-Raw WAV body 唔用 form 一樣可以，例如 `curl --data-binary @sample.wav` 唔加 form content type。原始 PCM 用 `application/octet-stream` 或者 curl 預設嘅 `application/x-www-form-urlencoded` 都得。
+Raw WAV body 一樣可以，只要唔係用 form 送，例如 `curl -H 'Content-Type: application/octet-stream' --data-binary @sample.wav`。curl 預設送 `application/x-www-form-urlencoded`，server 會當 form 解析，結果回 `400 missing WAV file`；記得加上面個 header。原始 PCM 直接讀 body，任何 content type 都得。
 
 ### 錯誤回應（`/asr`）
 
@@ -339,6 +340,8 @@ Raw WAV body 唔用 form 一樣可以，例如 `curl --data-binary @sample.wav` 
   | `zh-TW` | `s2twp`（台灣繁體加詞彙轉換） |
   | `zh-Hant`、`yue-Hant` | `s2t`（通用繁體） |
   | 其他，例如 `en` | 冇，唔轉換 |
+
+  注意 `zh` 唔係轉換 profile：佢會跳過轉換，而模型本身輸出簡體，所以 `zh` 會回簡體字。要繁體就用 `zh-HK`、`yue-HK` 或 `zh-TW`。
 
 - **字體覆寫：** `TRADITIONAL_CHINESE=true`（或 `1`）強制繁體：有對應語言 profile 就用，否則用 `s2t`。`SIMPLIFIED_CHINESE=true`（或 `1`）用 `t2s` 轉簡體。兩個都設就繁體優先。
 - **情緒：** 只有 `/asr?emotion=true` 會回。七個標籤係 `HAPPY`、`SAD`、`ANGRY`、`NEUTRAL`、`FEARFUL`、`DISGUSTED`、`SURPRISED`；搵唔到就 `null`。OpenAI-compatible endpoint 永遠唔回 emotion。
@@ -376,10 +379,12 @@ Raw WAV body 唔用 form 一樣可以，例如 `curl --data-binary @sample.wav` 
 - **`400` 兼 `missing WAV file`：** 用 multipart `file=` 欄位送 WAV、送 raw body，或者用 `?format=pcm` 送原始 PCM。
 - **`/v1/audio/transcriptions` 回 `400` 兼 `missing file field`：** 用 multipart form，例如 `-F 'file=@sample.webm'`；OpenAI endpoint 唔收 raw body。
 - **`400` 兼 `ffmpeg failed to decode audio`：** MP3／WebM 檔壞咗或者唔係音訊；重新 export 或者轉做 WAV。
+- **`400` 兼 `empty PCM body`（上傳 M4A／MP4 時）：** 上傳資料係經 pipe 串流畀 `ffmpeg`，而 MP4／M4A 成日要 seek 先讀到 index。用 `-movflags +faststart` 重新匯出，或者轉做 WAV、MP3、WebM。
 - **`400` 兼 `format must be 'wav' or 'pcm'`：** `/asr` 只有呢兩個 `format` 值。
 - **`500 {"error":"inference failed"}`：** engine 出錯；詳情喺 log，伺服器繼續運行。睇 `docker logs sherpa-sensevoice-api`。
 - **Container 寫唔到模型入 `./model`：** container 以 uid `1000` 運行。行 `sudo chown -R 1000:1000 ./model`，或者好似上面咁用 named volume。
 - **改咗 `API_PORT` 之後健康檢查變 unhealthy：** 內置檢查會讀 container 嘅 `API_PORT` 環境變數，探測 `http://127.0.0.1:${API_PORT}/health`（預設 `2068`）。確保 `API_PORT` 同 uvicorn 監聽嘅 port 一致。
+- **改咗 `WYOMING_PORT` 之後健康檢查變 unhealthy：** `SERVER_MODE=wyoming` 時，內置檢查寫死連 port `10300`（喺 Dockerfile 寫死）。將 `WYOMING_PORT` 保持 `10300`，或者自己覆寫 health check。
 - **Home Assistant 連唔到伺服器：** 用 Docker 主機嘅區網 IP 同 port `10300`，確認有 `-p 10300:10300`。預設 `SERVER_MODE=all` 已經開咗 Wyoming。
 - **舊 v0.1.1 client connection refused：** v0.2.0 起 HTTP port 由 `8000` 改為 `2068`；更新 base URL 同 port mapping。
 - **重新建立 container 後模型再下載：** 確保 `/app/model` 有掛 volume。
