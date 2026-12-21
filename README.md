@@ -7,7 +7,7 @@
 - **HTTP API**（預設）：`POST /asr` 收 WAV 或 raw PCM，回繁中 JSON；`GET /health` 查模型狀態；FastAPI 自動附 `/docs` OpenAPI 文件。
 - **Wyoming 入口保留**：原上游 `quintusl/docker-wyoming-sherpa-sensevoice` 嘅行為零變，`SERVER_MODE=wyoming` 即用返做 Home Assistant STT。
 
-版本：`0.1.0`
+版本：`0.1.1`
 
 ## 功能重點
 
@@ -23,7 +23,7 @@
 ### Docker build
 
 ```bash
-docker build -t sherpa-sensevoice-api:0.1.0 .
+docker build -t sherpa-sensevoice-api:0.1.1 .
 ```
 
 ### 直接 Docker run（API mode，預設）
@@ -36,7 +36,7 @@ docker run -d \
   -e SERVER_MODE=api \
   -e NUM_THREADS=4 \
   -e ASR_MAX_CONCURRENCY=1 \
-  sherpa-sensevoice-api:0.1.0
+  sherpa-sensevoice-api:0.1.1
 ```
 
 - HTTP API：`http://<host>:8000`
@@ -60,7 +60,7 @@ docker run -d \
   -v "$(pwd)/model:/app/model" \
   -e SERVER_MODE=wyoming \
   -e NUM_THREADS=4 \
-  sherpa-sensevoice-api:0.1.0
+  sherpa-sensevoice-api:0.1.1
 ```
 
 Wyoming 入口保留上游全部行為：`Describe` 資訊不變、`Transcribe` -> `Transcript`、語言碼自動 OpenCC、`TRADITIONAL_CHINESE=true`／`SIMPLIFIED_CHINESE=true` 全域覆寫（對應上游 `-tc`／`-sc` flags）。注意預設 `SERVER_MODE` 已改為 `api`，要用 HA Wyoming 請明確設 `SERVER_MODE=wyoming`。
@@ -78,13 +78,13 @@ curl -s http://localhost:8000/health
 模型已載入（HTTP 200）：
 
 ```json
-{"status":"ok","model_loaded":true,"mode":"api","version":"0.1.0"}
+{"status":"ok","model_loaded":true,"mode":"api","version":"0.1.1"}
 ```
 
 模型仍載入中或載入失敗（HTTP 503）：
 
 ```json
-{"status":"loading","model_loaded":false,"mode":"api","version":"0.1.0"}
+{"status":"loading","model_loaded":false,"mode":"api","version":"0.1.1"}
 ```
 
 載入失敗時 `status` 為 `"error"`；兩者 HTTP code 均為 `503`。
@@ -115,8 +115,9 @@ curl -s -X POST 'http://localhost:8000/asr?emotion=true' \
 
 - `language` 由 SenseVoice 結果嘅語言 tag 抽出（`yue/zh/en/ja/ko`），抽唔到回 `"und"`。
 - 回應文字已剝走所有 `<|...|>` 標籤，並按請求語言做 OpenCC 繁化。
-- WAV 要求：**uncompressed 16-bit PCM、mono**；非 16kHz 嘅 WAV 會將原本取樣率傳入 engine 處理（同上游 Wyoming 做法），唔會強行 resample。
-- 非 PCM（壓縮、float32）、非 16-bit、多過一個 channel、空音訊或壞檔 → HTTP 400 `{"error":"..."}`。
+- WAV 要求：**uncompressed 16-bit PCM、mono**；取樣率須介乎 **8000–48000 Hz**（非 16kHz 嘅 WAV 會將原本取樣率傳入 engine 處理，同上游 Wyoming 做法，唔會強行 resample）；音訊長度上限 **120 秒**。
+- 除咗 multipart `file=` 欄位，亦可直接將 WAV bytes 做 raw body 送出（例如 `curl --data-binary @sample.wav`，唔係表單 content-type 時當 raw WAV bytes 處理）。
+- 非 PCM（壓縮、float32）、非 16-bit、多過一個 channel、空音訊、壞檔、取樣率出界（400 `sample_rate`）或音訊超過 120 秒（400 `audio too long`） → HTTP 400 `{"error":"..."}`。
 
 ### `POST /asr` — raw PCM（raw body + `?format=pcm`）
 
@@ -128,8 +129,9 @@ curl -s -X POST 'http://localhost:8000/asr?format=pcm&sample_rate=16000&emotion=
   --data-binary @audio.pcm
 ```
 
-- `sample_rate` 預設 `16000`（可改其他正值，上限 384000）。
-- PCM 位元組長度必須為 2 嘅倍數（int16），否則 HTTP 400。
+- `sample_rate` 預設 `16000`，只接受 **8000–48000 Hz**（出界即 HTTP 400 `sample_rate`）。
+- 音訊長度上限 **120 秒**（以取樣率計 frame 數，超過回 HTTP 400 `audio too long`）；WAV 同 PCM 共用同一上限。
+- PCM 位元組長度必須為 2 嘅倍數（int16），否則 HTTP 400；`Content-Type` 用 `application/octet-stream` 或 curl 預設嘅 `application/x-www-form-urlencoded` 都得（唔加 header 唔會再 500）。
 - 亦可以加 `?language=zh-TW` 等控制 OpenCC profile（預設 `yue-HK`）。
 
 ### `/asr` query 參數
@@ -137,7 +139,7 @@ curl -s -X POST 'http://localhost:8000/asr?format=pcm&sample_rate=16000&emotion=
 | 參數 | 預設 | 說明 |
 |---|---|---|
 | `format` | `wav` | `wav`（multipart `file=`）或 `pcm`（raw body） |
-| `sample_rate` | `16000` | 只適用於 `format=pcm` 嘅取樣率 |
+| `sample_rate` | `16000` | 只適用於 `format=pcm` 嘅取樣率；須介乎 `8000`–`48000`（WAV 同樣受限） |
 | `language` | `yue-HK` | OpenCC profile 語言提示：`zh-TW`、`zh-Hant`、`zh-HK`、`yue`、`yue-HK`、`yue-Hant`；其他值（如 `en`）唔做繁化 |
 | `emotion` | `false` | `true` 時回應加 `emotion` 欄位（`HAPPY/SAD/ANGRY/NEUTRAL/FEARFUL/DISGUSTED/SURPRISED`，冇 tag 時 `null`） |
 
@@ -145,8 +147,9 @@ curl -s -X POST 'http://localhost:8000/asr?format=pcm&sample_rate=16000&emotion=
 
 | HTTP | 情況 | 回應 |
 |---|---|---|
-| 400 | 唔合法／缺失音訊、格式錯誤、未知 `format` | `{"error":"..."}` |
+| 400 | 唔合法／缺失音訊、格式錯誤、未知 `format`、`sample_rate` 出界（8000–48000）、音訊超過 120 秒（`audio too long`） | `{"error":"..."}` |
 | 503 | 模型未載入（載入中或失敗） | `{"error":"model not loaded"}` |
+| 503 | Engine 被其他請求佔用超過 `ASR_LOCK_TIMEOUT`（預設 60 秒） | `{"error":"server busy"}` |
 | 500 | Engine 推理例外（會寫 log，伺服器繼續存活） | `{"error":"inference failed"}` |
 
 ## 環境變數
@@ -157,7 +160,8 @@ curl -s -X POST 'http://localhost:8000/asr?format=pcm&sample_rate=16000&emotion=
 | `MODEL_REPO` | `csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09` | Hugging Face repo ID，首次啟動下載用 |
 | `MODEL_DIR` | `/app/model` | 模型目錄（`model.int8.onnx`、`tokens.txt`），建議 mount volume 持久化 |
 | `NUM_THREADS` | `4` | ONNX Runtime 推理 thread 數 |
-| `ASR_MAX_CONCURRENCY` | `1` | 預留調整位；**v0.1.0 單一 engine + `threading.Lock` 串行，實際 concurrency 固定為 1**（設大過 1 只會出 warning，唔會並行推論） |
+| `ASR_MAX_CONCURRENCY` | `1` | 預留調整位；**v0.1.1 單一 engine + `threading.Lock` 串行，實際 concurrency 固定為 1**（設大過 1 只會出 warning，唔會並行推論） |
+| `ASR_LOCK_TIMEOUT` | `60` | 等 engine lock（推理排隊）最長秒數；逾時回 HTTP 503 `{"error":"server busy"}`，唔會無限等 |
 | `API_HOST` | `0.0.0.0` | API 監聽位址（內網用；唔好裸露公網） |
 | `API_PORT` | `8000` | API 監聽 port |
 | `TRADITIONAL_CHINESE` | *(未設)* | `true`／`1` 強制繁體輸出（等於上游 `-tc`）；API 同 Wyoming 都適用 |
@@ -209,7 +213,7 @@ docker run --rm --entrypoint python3 \
   -v "$(pwd)/bench:/bench:ro" \
   -v "$(pwd)/model:/app/model:ro" \
   -v /path/to/wavs:/audio:ro \
-  sherpa-sensevoice-api:0.1.0 \
+  sherpa-sensevoice-api:0.1.1 \
   /bench/bench_latency.py \
   --wav /audio/yue.wav /audio/yue-6.wav \
   --repeats 10 --warmup 2 --num-threads 4 \
@@ -221,7 +225,7 @@ docker run --rm --entrypoint python3 \
 ## 限制
 
 - 只做整句辨識（一次 request 一句音訊），冇串流／partial results。
-- 單 engine + lock 串行：長音訊會阻塞後續 request；`ASR_MAX_CONCURRENCY` 只係預留位，v0.1.0 未支援真正並行。
+- 單 engine + lock 串行：長音訊會阻塞後續 request；`ASR_MAX_CONCURRENCY` 只係預留位，v0.1.1 未支援真正並行（等候超過 `ASR_LOCK_TIMEOUT` 回 503 `server busy`）。
 - 只支援 mono 16-bit uncompressed PCM WAV 或 raw int16 PCM；其他格式回 400。
 - 冇 API 認證、冇 TLS、冇 rate limit：**僅限內網**。
 - 唔支援 GPU、唔支援多模型切換。

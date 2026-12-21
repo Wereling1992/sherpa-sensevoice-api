@@ -33,7 +33,7 @@ pytestmark = pytest.mark.integration
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL_DIR = Path(os.environ.get("SHERPA_MODEL_DIR", str(ROOT / "model")))
-IMAGE = os.environ.get("SHERPA_IMAGE", "sherpa-sensevoice-api:0.1.0")
+IMAGE = os.environ.get("SHERPA_IMAGE", "sherpa-sensevoice-api:0.1.1")
 
 
 def _docker_ready() -> bool:
@@ -191,7 +191,7 @@ def test_integration_api_health(api_base_url: str) -> None:
         "status": "ok",
         "model_loaded": True,
         "mode": "api",
-        "version": "0.1.0",
+        "version": "0.1.1",
     }
 
 

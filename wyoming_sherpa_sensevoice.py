@@ -4,7 +4,6 @@ import logging
 import os
 from typing import Optional
 
-import opencc
 import sherpa_onnx
 from wyoming.asr import Transcribe, Transcript
 from wyoming.audio import AudioChunk, AudioStart, AudioStop
@@ -17,7 +16,6 @@ from sensevoice_engine import (
     _OPENCC_CONVERTERS,
     SenseVoiceEngine,
     pcm16_to_float32,
-    select_opencc_converter,
 )
 
 # Configure logging
@@ -36,26 +34,24 @@ class SherpaSenseVoiceHandler(AsyncEventHandler):
         self.chinese_script_override = chinese_script_override  # "tc", "sc", or None
         self.audio_data = bytearray()
         self.sample_rate = 16000 # Default Wyoming sample rate
-        self._opencc_converter: Optional[opencc.OpenCC] = None
         self._request_language: Optional[str] = None
+        self._transcribe_received = False
 
     async def handle_event(self, event: Event) -> bool:
         if Transcribe.is_type(event.type):
             transcribe = Transcribe.from_event(event)
             lang = (transcribe.language or "").lower()
             self._request_language = transcribe.language
+            self._transcribe_received = True
 
             if self.chinese_script_override == "tc":
                 # Force Traditional Chinese output
-                self._opencc_converter = select_opencc_converter(transcribe.language, "tc")
                 _LOGGER.info("Received Transcribe request (lang=%s, forced Traditional Chinese)", transcribe.language)
             elif self.chinese_script_override == "sc":
                 # Force Simplified Chinese output (convert Traditional → Simplified)
-                self._opencc_converter = select_opencc_converter(transcribe.language, "sc")
                 _LOGGER.info("Received Transcribe request (lang=%s, forced Simplified Chinese)", transcribe.language)
             else:
                 conv_entry = _OPENCC_CONVERTERS.get(lang)
-                self._opencc_converter = select_opencc_converter(transcribe.language, None)
                 if conv_entry:
                     _LOGGER.info(
                         "Received Transcribe request (lang=%s, will convert to Traditional Chinese)",
@@ -80,13 +76,16 @@ class SherpaSenseVoiceHandler(AsyncEventHandler):
             # Convert PCM bytes to float32 numpy array normalized to [-1, 1]
             audio_np = pcm16_to_float32(self.audio_data)
 
-            # Run inference
+            # Run inference. Without a Transcribe event, pass no language and
+            # no script override so behavior matches upstream (no conversion).
             try:
                 text, _tag_info = self.engine.transcribe_waveform(
                     audio_np,
                     sample_rate=self.sample_rate,
-                    language=self._request_language,
-                    chinese_script_override=self.chinese_script_override,
+                    language=self._request_language if self._transcribe_received else None,
+                    chinese_script_override=(
+                        self.chinese_script_override if self._transcribe_received else None
+                    ),
                 )
 
                 _LOGGER.info(f"Transcription: {text}")

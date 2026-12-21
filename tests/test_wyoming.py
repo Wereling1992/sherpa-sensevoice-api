@@ -132,6 +132,17 @@ def test_wyoming_transcribe_without_transcribe_event_uses_no_conversion() -> Non
     assert _last_transcript(written) == upstream_process_text(raw, None, None)
 
 
+@pytest.mark.parametrize("override", ["tc", "sc"])
+def test_wyoming_transcribe_without_transcribe_event_ignores_override(override: str) -> None:
+    # Regression N1: upstream leaves the converter unset when no Transcribe
+    # event arrives, so -tc/-sc must not convert either.
+    raw = "<|zh|>这个软件很好用，我们今天去公园"
+    recognizer = FakeRecognizer(text=raw)
+    handler, written = _make_handler(recognizer, override)
+    assert _feed_audio(handler, b"\x00\x00" * 8, language="__skip__") is False
+    assert _last_transcript(written) == upstream_process_text(raw, None, None)
+
+
 def test_wyoming_describe_matches_upstream_info() -> None:
     recognizer = FakeRecognizer()
     handler, written = _make_handler(recognizer, None)

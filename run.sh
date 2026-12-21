@@ -5,6 +5,11 @@ MODEL_REPO=${MODEL_REPO:-"csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int
 MODEL_DIR="${MODEL_DIR:-/app/model}"
 SERVER_MODE="${SERVER_MODE:-api}"
 
+if [ "$SERVER_MODE" != "api" ] && [ "$SERVER_MODE" != "wyoming" ]; then
+    echo "Unknown SERVER_MODE='$SERVER_MODE' (expected 'api' or 'wyoming')" >&2
+    exit 1
+fi
+
 if [ ! -f "$MODEL_DIR/model.int8.onnx" ]; then
     echo "Model not found. Downloading from $MODEL_REPO..."
     python3 download_model.py --repo "$MODEL_REPO" --out "$MODEL_DIR"
@@ -36,6 +41,6 @@ elif [ "$SERVER_MODE" = "wyoming" ]; then
         --use-itn \
         $CHINESE_SCRIPT_FLAG
 else
-    echo "Unknown SERVER_MODE='$SERVER_MODE' (expected 'api' or 'wyoming')" >&2
+    # SERVER_MODE validated above before any model download.
     exit 1
 fi

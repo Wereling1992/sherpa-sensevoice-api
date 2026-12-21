@@ -11,15 +11,22 @@ import wave
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Optional
 
-from fastapi import FastAPI, File, Query, Request, UploadFile
+from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from sensevoice_engine import SenseVoiceEngine
 
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.1.1"
 DEFAULT_LANGUAGE = "yue-HK"
 DEFAULT_MODEL_DIR = "/app/model"
+# Realistic speech sample rates only; extreme rates make the sherpa-onnx
+# resampler burn CPU (or die) and block the shared engine lock forever.
+MIN_SAMPLE_RATE = 8000
+MAX_SAMPLE_RATE = 48000
+# Cap audio length so one request can never hold the engine lock for minutes.
+MAX_AUDIO_SECONDS = 120.0
+MAX_AUDIO_BYTES = int(MAX_AUDIO_SECONDS * MAX_SAMPLE_RATE * 2)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 _LOGGER = logging.getLogger(__name__)
@@ -33,8 +40,27 @@ class ModelNotLoadedError(RuntimeError):
     """Raised when inference is requested before the model finished loading."""
 
 
+class ServerBusyError(RuntimeError):
+    """Raised when the shared engine lock is held longer than the wait timeout."""
+
+
+def _validate_sample_rate(sample_rate: int) -> None:
+    """Reject sample rates outside the realistic speech range."""
+    if not MIN_SAMPLE_RATE <= sample_rate <= MAX_SAMPLE_RATE:
+        raise AudioFormatError(
+            f"sample_rate must be between {MIN_SAMPLE_RATE} and {MAX_SAMPLE_RATE}"
+        )
+
+
+def _validate_duration(num_frames: int, sample_rate: int) -> None:
+    """Reject audio longer than MAX_AUDIO_SECONDS."""
+    duration = num_frames / sample_rate
+    if duration > MAX_AUDIO_SECONDS:
+        raise AudioFormatError(f"audio too long: {duration:.1f}s (max {MAX_AUDIO_SECONDS:.0f}s)")
+
+
 def _parse_max_concurrency() -> int:
-    """Read ASR_MAX_CONCURRENCY; v0.1.0 still serializes on the single engine lock."""
+    """Read ASR_MAX_CONCURRENCY; v0.1.1 still serializes on the single engine lock."""
     raw = os.environ.get("ASR_MAX_CONCURRENCY", "1")
     try:
         value = int(raw)
@@ -42,6 +68,17 @@ def _parse_max_concurrency() -> int:
         _LOGGER.warning("Invalid ASR_MAX_CONCURRENCY=%r, falling back to 1", raw)
         return 1
     return max(1, value)
+
+
+def _parse_lock_timeout() -> float:
+    """Read ASR_LOCK_TIMEOUT (seconds to wait for the shared engine lock)."""
+    raw = os.environ.get("ASR_LOCK_TIMEOUT", "60")
+    try:
+        value = float(raw)
+    except ValueError:
+        _LOGGER.warning("Invalid ASR_LOCK_TIMEOUT=%r, falling back to 60", raw)
+        return 60.0
+    return value if value > 0 else 60.0
 
 
 def _script_override_from_env() -> Optional[str]:
@@ -67,9 +104,10 @@ def parse_wav_bytes(data: bytes) -> tuple[bytes, int]:
             if wav.getnchannels() != 1:
                 raise AudioFormatError("WAV must be mono (channels=1)")
             sample_rate = wav.getframerate()
-            if sample_rate <= 0:
-                raise AudioFormatError("WAV sample rate must be positive")
-            pcm = wav.readframes(wav.getnframes())
+            _validate_sample_rate(sample_rate)
+            num_frames = wav.getnframes()
+            _validate_duration(num_frames, sample_rate)
+            pcm = wav.readframes(num_frames)
     except AudioFormatError:
         raise
     except (wave.Error, EOFError, ValueError) as exc:
@@ -88,9 +126,40 @@ def parse_raw_pcm(data: bytes, sample_rate: int) -> tuple[bytes, int]:
         raise AudioFormatError("empty PCM body")
     if len(data) % 2 != 0:
         raise AudioFormatError("PCM body length must be a multiple of 2 bytes (int16)")
-    if sample_rate <= 0 or sample_rate > 384000:
-        raise AudioFormatError("sample_rate must be between 1 and 384000")
+    _validate_sample_rate(sample_rate)
+    _validate_duration(len(data) // 2, sample_rate)
     return data, sample_rate
+
+
+_MISSING_WAV_MESSAGE = (
+    "missing WAV file: send multipart/form-data with field 'file', or use ?format=pcm"
+)
+
+
+async def read_wav_upload(request: Request) -> bytes:
+    """Return WAV bytes from a multipart 'file' field, or the raw body.
+
+    The body is read here rather than via a FastAPI ``File(...)`` parameter:
+    with a File parameter FastAPI parses form bodies first, so a plain
+    urlencoded body got consumed before ``request.body()`` and raised
+    ``RuntimeError: Stream consumed`` (HTTP 500).
+    """
+    content_type = request.headers.get("content-type", "").lower()
+    if content_type.startswith(("multipart/form-data", "application/x-www-form-urlencoded")):
+        try:
+            form = await request.form(max_part_size=MAX_AUDIO_BYTES)
+        except Exception as exc:
+            raise AudioFormatError(f"invalid form body: {exc}") from exc
+        upload = form.get("file")
+        if upload is None:
+            raise AudioFormatError(_MISSING_WAV_MESSAGE)
+        if isinstance(upload, str):
+            raise AudioFormatError("field 'file' must be an uploaded file, not a plain form field")
+        return await upload.read()
+    raw = await request.body()
+    if not raw:
+        raise AudioFormatError(_MISSING_WAV_MESSAGE)
+    return raw
 
 
 class ASRState:
@@ -110,6 +179,7 @@ class ASRState:
         self.model_loaded = engine is not None
         self.load_error: Optional[str] = None
         self.max_concurrency = _parse_max_concurrency()
+        self.lock_timeout = _parse_lock_timeout()
         self._model_path = model_path
         self._tokens_path = tokens_path
         self._num_threads = num_threads
@@ -119,7 +189,7 @@ class ASRState:
         self._load_started = False
         if self._auto_load and self.max_concurrency > 1:
             _LOGGER.warning(
-                "ASR_MAX_CONCURRENCY=%d requested, but v0.1.0 uses one shared engine "
+                "ASR_MAX_CONCURRENCY=%d requested, but v0.1.1 uses one shared engine "
                 "serialized by a lock (effective concurrency 1)",
                 self.max_concurrency,
             )
@@ -159,13 +229,17 @@ class ASRState:
         engine = self.engine
         if engine is None or not self.model_loaded:
             raise ModelNotLoadedError("model not loaded")
-        with self.lock:
+        if not self.lock.acquire(timeout=self.lock_timeout):
+            raise ServerBusyError(f"engine busy for more than {self.lock_timeout:.0f}s")
+        try:
             return engine.transcribe(
                 pcm,
                 sample_rate=sample_rate,
                 language=language,
                 chinese_script_override=chinese_script_override,
             )
+        finally:
+            self.lock.release()
 
     def health(self) -> tuple[int, dict[str, Any]]:
         if self.model_loaded:
@@ -237,11 +311,13 @@ def create_app(
     @app.post("/asr")
     async def asr(
         request: Request,
-        format: str = Query("wav", description="Audio format: 'wav' (multipart file=) or 'pcm' (raw body)"),
-        sample_rate: int = Query(16000, description="Sample rate for raw PCM input"),
+        format: str = Query(
+            "wav",
+            description="Audio format: 'wav' (multipart file= or raw WAV body) or 'pcm' (raw body)",
+        ),
+        sample_rate: int = Query(16000, description="Sample rate for raw PCM input (8000-48000)"),
         language: str = Query(DEFAULT_LANGUAGE, description="Language hint for OpenCC Traditional Chinese profile"),
         emotion: bool = Query(False, description="Include SenseVoice emotion tag in the response"),
-        file: Optional[UploadFile] = File(None, description="WAV file for multipart WAV mode"),
     ) -> JSONResponse:
         if not state.model_loaded or state.engine is None:
             return JSONResponse(status_code=503, content={"error": "model not loaded"})
@@ -249,17 +325,7 @@ def create_app(
         audio_format = (format or "wav").lower()
         try:
             if audio_format == "wav":
-                if file is None:
-                    return JSONResponse(
-                        status_code=400,
-                        content={
-                            "error": (
-                                "missing WAV file: send multipart/form-data with field 'file', "
-                                "or use ?format=pcm"
-                            )
-                        },
-                    )
-                raw_wav = await file.read()
+                raw_wav = await read_wav_upload(request)
                 pcm, rate = parse_wav_bytes(raw_wav)
             elif audio_format == "pcm":
                 raw_pcm = await request.body()
@@ -279,6 +345,8 @@ def create_app(
             )
         except ModelNotLoadedError:
             return JSONResponse(status_code=503, content={"error": "model not loaded"})
+        except ServerBusyError:
+            return JSONResponse(status_code=503, content={"error": "server busy"})
         except Exception as exc:
             _LOGGER.exception("Inference failed: %s", exc)
             return JSONResponse(status_code=500, content={"error": "inference failed"})

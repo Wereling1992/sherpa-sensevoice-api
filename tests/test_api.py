@@ -35,8 +35,8 @@ def _client(app: Any) -> TestClient:
 
 def test_app_version_matches_pyproject() -> None:
     pyproject = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
-    assert pyproject["project"]["version"] == "0.1.0"
-    assert APP_VERSION == "0.1.0"
+    assert pyproject["project"]["version"] == "0.1.1"
+    assert APP_VERSION == "0.1.1"
 
 
 def test_parse_max_concurrency(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -127,11 +127,40 @@ def test_parse_raw_pcm_valid() -> None:
         (b"\x00\x00", 0, "sample_rate"),
         (b"\x00\x00", -1, "sample_rate"),
         (b"\x00\x00", 400000, "sample_rate"),
+        (b"\x00\x00", 7999, "sample_rate"),
+        (b"\x00\x00", 48001, "sample_rate"),
+        (b"\x00\x00", 100, "sample_rate"),
+        (b"\x00\x00", 1, "sample_rate"),
+        (b"\x00\x00", 384000, "sample_rate"),
     ],
 )
 def test_parse_raw_pcm_invalid(data: bytes, rate: int, match: str) -> None:
     with pytest.raises(AudioFormatError, match=match):
         parse_raw_pcm(data, rate)
+
+
+def test_parse_raw_pcm_accepts_range_bounds() -> None:
+    for rate in (8000, 16000, 48000):
+        pcm, got = parse_raw_pcm(b"\x00\x00" * 10, rate)
+        assert got == rate
+        assert len(pcm) == 20
+
+
+def test_parse_raw_pcm_rejects_too_long_audio() -> None:
+    max_frames = int(120 * 8000)
+    with pytest.raises(AudioFormatError, match="too long"):
+        parse_raw_pcm(b"\x00\x00" * (max_frames + 1), 8000)
+
+
+def test_parse_wav_bytes_rejects_extreme_sample_rate() -> None:
+    for rate in (1, 100, 7999, 48001, 384000):
+        with pytest.raises(AudioFormatError, match="sample_rate"):
+            parse_wav_bytes(make_wav_bytes(num_samples=10, rate=rate))
+
+
+def test_parse_wav_bytes_rejects_too_long_audio() -> None:
+    with pytest.raises(AudioFormatError, match="too long"):
+        parse_wav_bytes(make_wav_bytes(num_samples=int(120 * 8000) + 1, rate=8000))
 
 
 # --- /health ---
@@ -146,7 +175,7 @@ def test_health_ok_with_loaded_engine() -> None:
         "status": "ok",
         "model_loaded": True,
         "mode": "api",
-        "version": "0.1.0",
+        "version": "0.1.1",
     }
 
 
@@ -159,7 +188,7 @@ def test_health_loading_503() -> None:
         "status": "loading",
         "model_loaded": False,
         "mode": "api",
-        "version": "0.1.0",
+        "version": "0.1.1",
     }
 
 
@@ -178,7 +207,7 @@ def test_health_error_503_after_failed_load() -> None:
         "status": "error",
         "model_loaded": False,
         "mode": "api",
-        "version": "0.1.0",
+        "version": "0.1.1",
     }
 
 
@@ -216,6 +245,17 @@ def test_asr_wav_emotion_true_adds_emotion() -> None:
         )
     assert resp.status_code == 200
     assert resp.json() == {"text": "今日天氣真繫好好", "language": "yue", "emotion": "NEUTRAL"}
+
+
+def test_asr_emotion_true_without_tag_returns_null() -> None:
+    app = create_app(engine=FakeEngine(emotion=None))
+    with _client(app) as client:
+        resp = client.post(
+            "/asr?emotion=true",
+            files={"file": ("sample.wav", make_wav_bytes(), "audio/wav")},
+        )
+    assert resp.status_code == 200
+    assert resp.json() == {"text": "今日天氣真繫好好", "language": "yue", "emotion": None}
 
 
 def test_asr_language_falls_back_to_und() -> None:
@@ -312,6 +352,133 @@ def test_asr_odd_pcm_400() -> None:
         )
     assert resp.status_code == 400
     assert "multiple of 2" in resp.json()["error"]
+
+
+def test_asr_raw_pcm_with_urlencoded_content_type_returns_200() -> None:
+    # Regression S1: curl --data-binary defaults to this content-type.
+    engine = FakeEngine()
+    app = create_app(engine=engine)
+    with _client(app) as client:
+        resp = client.post(
+            "/asr?format=pcm&sample_rate=16000",
+            content=b"\x00\x00" * 40,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+    assert resp.status_code == 200
+    assert resp.json() == {"text": "今日天氣真繫好好", "language": "yue"}
+    assert engine.calls[-1]["pcm_len"] == 80
+
+
+def test_asr_raw_pcm_with_urlencoded_and_bad_audio_returns_400() -> None:
+    app = create_app(engine=FakeEngine())
+    with _client(app) as client:
+        resp = client.post(
+            "/asr?format=pcm&sample_rate=16000",
+            content=b"\x00\x00\x00",
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+    assert resp.status_code == 400
+    assert "multiple of 2" in resp.json()["error"]
+
+
+def test_asr_wav_plain_form_field_returns_400() -> None:
+    app = create_app(engine=FakeEngine())
+    with _client(app) as client:
+        resp = client.post("/asr", data={"file": "not a file"})
+    assert resp.status_code == 400
+    assert "uploaded file" in resp.json()["error"]
+
+
+def test_asr_multipart_without_file_returns_400() -> None:
+    app = create_app(engine=FakeEngine())
+    with _client(app) as client:
+        resp = client.post("/asr", files={"other": ("x.txt", b"x", "text/plain")})
+    assert resp.status_code == 400
+    assert "missing WAV file" in resp.json()["error"]
+
+
+def test_asr_wav_raw_body_without_multipart_returns_200() -> None:
+    app = create_app(engine=FakeEngine())
+    with _client(app) as client:
+        resp = client.post(
+            "/asr",
+            content=make_wav_bytes(),
+            headers={"Content-Type": "application/octet-stream"},
+        )
+    assert resp.status_code == 200
+    assert resp.json()["language"] == "yue"
+
+
+def test_asr_extreme_sample_rate_returns_400_and_does_not_block_server() -> None:
+    # Regression S2: sample_rate=100/1 used to hang/kill the shared engine.
+    engine = FakeEngine()
+    app = create_app(engine=engine)
+    with _client(app) as client:
+        for rate in (100, 1, 7999, 384001):
+            resp = client.post(
+                f"/asr?format=pcm&sample_rate={rate}",
+                content=b"\x00\x00" * 40,
+                headers={"Content-Type": "application/octet-stream"},
+            )
+            assert resp.status_code == 400
+            assert "sample_rate" in resp.json()["error"]
+        assert engine.calls == []
+        assert client.get("/health").status_code == 200
+        ok = client.post(
+            "/asr?format=pcm&sample_rate=16000",
+            content=b"\x00\x00" * 40,
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        assert ok.status_code == 200
+
+
+def test_asr_extreme_wav_sample_rate_returns_400() -> None:
+    app = create_app(engine=FakeEngine())
+    with _client(app) as client:
+        resp = client.post(
+            "/asr",
+            files={"file": ("bad-rate.wav", make_wav_bytes(num_samples=10, rate=100), "audio/wav")},
+        )
+    assert resp.status_code == 400
+    assert "sample_rate" in resp.json()["error"]
+
+
+def test_asr_too_long_pcm_returns_400() -> None:
+    app = create_app(engine=FakeEngine())
+    with _client(app) as client:
+        resp = client.post(
+            "/asr?format=pcm&sample_rate=8000",
+            content=b"\x00\x00" * (int(120 * 8000) + 1),
+            headers={"Content-Type": "application/octet-stream"},
+        )
+    assert resp.status_code == 400
+    assert "too long" in resp.json()["error"]
+
+
+def test_asr_engine_lock_timeout_returns_503_server_busy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ASR_LOCK_TIMEOUT", "0.05")
+    engine = LengthEngine(delay=0.3)
+    app = create_app(engine=engine)
+    headers = {"Content-Type": "application/octet-stream"}
+
+    async def run_both() -> tuple[httpx.Response, httpx.Response]:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            first = asyncio.create_task(
+                client.post("/asr?format=pcm&sample_rate=16000", content=b"\x00\x00" * 20, headers=headers)
+            )
+            await asyncio.sleep(0.01)
+            second = await client.post(
+                "/asr?format=pcm&sample_rate=16000", content=b"\x00\x00" * 30, headers=headers
+            )
+            return await first, second
+
+    first, second = asyncio.run(run_both())
+    assert first.status_code == 200
+    assert second.status_code == 503
+    assert second.json() == {"error": "server busy"}
 
 
 def test_asr_model_not_loaded_returns_503() -> None:
