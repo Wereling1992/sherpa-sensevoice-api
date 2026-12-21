@@ -3,6 +3,7 @@ FROM python:3.11-slim-bookworm
 # Install system dependencies
 RUN apt-get update && apt-get install -y \
     libgomp1 \
+    ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -37,21 +38,22 @@ RUN chmod +x run.sh \
 
 USER app
 
-# Expose HTTP API and Wyoming ports
-EXPOSE 8000 10300
+# Expose HTTP API (OpenAI-compatible + /asr) and Wyoming ports
+EXPOSE 2068 10300
 
 # Default environment variables
 ENV MODEL_REPO="csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09"
 ENV MODEL_DIR="/app/model"
 ENV NUM_THREADS=4
-ENV SERVER_MODE="api"
+ENV SERVER_MODE="all"
+ENV API_PORT=2068
 ENV ASR_MAX_CONCURRENCY=1
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 \
-    CMD if [ "${SERVER_MODE:-api}" = "wyoming" ]; then \
+    CMD if [ "${SERVER_MODE:-all}" = "wyoming" ]; then \
             python3 -c "import socket; s=socket.create_connection(('127.0.0.1', 10300), 3); s.close()"; \
         else \
-            python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"; \
+            python3 -c "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/health' % os.environ.get('API_PORT', '2068'), timeout=3)"; \
         fi
 
 # Run the server

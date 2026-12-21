@@ -33,7 +33,7 @@ pytestmark = pytest.mark.integration
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL_DIR = Path(os.environ.get("SHERPA_MODEL_DIR", str(ROOT / "model")))
-IMAGE = os.environ.get("SHERPA_IMAGE", "sherpa-sensevoice-api:0.1.1")
+IMAGE = os.environ.get("SHERPA_IMAGE", "sherpa-sensevoice-api:0.2.0")
 
 
 def _docker_ready() -> bool:
@@ -106,7 +106,7 @@ def _wait_api_health(base_url: str, timeout: float = 90.0) -> dict[str, Any]:
 def api_base_url() -> str:
     port = _free_port()
     name = f"sherpa-it-api-{uuid.uuid4().hex[:8]}"
-    _run_container(name, port, 8000, "api")
+    _run_container(name, port, 2068, "api")
     base_url = f"http://127.0.0.1:{port}"
     try:
         _wait_api_health(base_url)
@@ -181,6 +181,134 @@ def wyoming_port() -> int:
         _remove_container(name)
 
 
+def _run_all_container(name: str, api_port: int, wyoming_port: int) -> None:
+    subprocess.run(
+        [
+            "docker", "run", "-d", "--rm",
+            "--name", name,
+            "-p", f"127.0.0.1:{api_port}:2068",
+            "-p", f"127.0.0.1:{wyoming_port}:10300",
+            "-v", f"{MODEL_DIR}:/app/model:ro",
+            IMAGE,
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def all_mode() -> dict[str, int | str]:
+    api_port = _free_port()
+    wyoming_port = _free_port()
+    name = f"sherpa-it-all-{uuid.uuid4().hex[:8]}"
+    _run_all_container(name, api_port, wyoming_port)
+    base_url = f"http://127.0.0.1:{api_port}"
+    try:
+        _wait_api_health(base_url)
+        deadline = time.time() + 90
+        while time.time() < deadline:
+            try:
+                info = asyncio.run(_wyoming_describe(wyoming_port))
+                if info.asr:
+                    break
+            except Exception:
+                time.sleep(0.25)
+        else:
+            raise AssertionError(f"Wyoming port not ready\n{_container_logs(name)}")
+        yield {"base_url": base_url, "wyoming_port": wyoming_port}
+    except Exception:
+        raise AssertionError(_container_logs(name)) from None
+    finally:
+        _remove_container(name)
+
+
+def _wav_bytes() -> bytes:
+    return Path(YUE_SAMPLE_WAV).read_bytes()
+
+
+def _compressed_bytes(tmp_path: Path, ext: str) -> bytes:
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg is required on the host to build mp3/webm test fixtures")
+    out = tmp_path / f"yue.{ext}"
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-i", YUE_SAMPLE_WAV, "-ar", "16000", "-ac", "1", str(out)],
+        check=True,
+    )
+    return out.read_bytes()
+
+
+# --- all mode (three entrypoints in one container) ---
+
+
+def test_integration_all_health(all_mode: dict[str, int | str]) -> None:
+    resp = httpx.get(f"{all_mode['base_url']}/health", timeout=5)
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "status": "ok",
+        "model_loaded": True,
+        "mode": "all",
+        "version": "0.2.0",
+    }
+
+
+def test_integration_all_asr_and_openai_wav(all_mode: dict[str, int | str]) -> None:
+    base = str(all_mode["base_url"])
+    asr = httpx.post(
+        f"{base}/asr",
+        files={"file": ("yue.wav", _wav_bytes(), "audio/wav")},
+        timeout=30,
+    )
+    assert asr.status_code == 200
+    assert asr.json() == {"text": YUE_SAMPLE_TEXT, "language": "yue"}
+
+    openai = httpx.post(
+        f"{base}/v1/audio/transcriptions",
+        files={"file": ("yue.wav", _wav_bytes(), "audio/wav")},
+        data={"model": "whisper-1"},
+        timeout=30,
+    )
+    assert openai.status_code == 200
+    assert openai.json() == {"text": YUE_SAMPLE_TEXT}
+
+
+def test_integration_all_openai_text_format(all_mode: dict[str, int | str]) -> None:
+    resp = httpx.post(
+        f"{all_mode['base_url']}/v1/audio/transcriptions",
+        files={"file": ("yue.wav", _wav_bytes(), "audio/wav")},
+        data={"response_format": "text"},
+        timeout=30,
+    )
+    assert resp.status_code == 200
+    assert resp.text == YUE_SAMPLE_TEXT
+
+
+@pytest.mark.parametrize(("ext", "content_type"), [("mp3", "audio/mpeg"), ("webm", "audio/webm")])
+def test_integration_all_openai_mp3_webm(
+    all_mode: dict[str, int | str], tmp_path: Path, ext: str, content_type: str
+) -> None:
+    resp = httpx.post(
+        f"{all_mode['base_url']}/v1/audio/transcriptions",
+        files={"file": (f"yue.{ext}", _compressed_bytes(tmp_path, ext), content_type)},
+        timeout=30,
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {"text": YUE_SAMPLE_TEXT}
+
+
+def test_integration_all_wyoming_describe_and_transcribe(all_mode: dict[str, int | str]) -> None:
+    port = int(all_mode["wyoming_port"])
+    info = asyncio.run(_wyoming_describe(port))
+    assert len(info.asr) == 1
+    assert info.asr[0].name == "sherpa-sensevoice"
+    assert "yue-HK" in list(info.asr[0].models[0].languages)
+    with wave.open(YUE_SAMPLE_WAV, "rb") as wav:
+        pcm = wav.readframes(wav.getnframes())
+        rate = wav.getframerate()
+    text = asyncio.run(_wyoming_transcribe(port, "yue-HK", rate, pcm))
+    assert text == YUE_SAMPLE_TEXT
+
+
 # --- API mode ---
 
 
@@ -191,7 +319,7 @@ def test_integration_api_health(api_base_url: str) -> None:
         "status": "ok",
         "model_loaded": True,
         "mode": "api",
-        "version": "0.1.1",
+        "version": "0.2.0",
     }
 
 

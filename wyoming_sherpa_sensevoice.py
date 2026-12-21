@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import logging
 import os
+import threading
 from typing import Optional
 
 import sherpa_onnx
@@ -27,10 +28,16 @@ class SherpaSenseVoiceHandler(AsyncEventHandler):
 
     def __init__(self, recognizer: sherpa_onnx.OfflineRecognizer,
                  chinese_script_override: Optional[str] = None,
-                 *args, **kwargs):
+                 *args,
+                 engine: Optional[SenseVoiceEngine] = None,
+                 transcribe_lock: Optional[threading.Lock] = None,
+                 **kwargs):
         super().__init__(*args, **kwargs)
         self.recognizer = recognizer
-        self.engine = SenseVoiceEngine(recognizer)
+        # SERVER_MODE=all injects the shared engine + lock so Wyoming and HTTP
+        # serialize on the same recognizer; standalone mode builds its own.
+        self.engine = engine if engine is not None else SenseVoiceEngine(recognizer)
+        self.transcribe_lock = transcribe_lock
         self.chinese_script_override = chinese_script_override  # "tc", "sc", or None
         self.audio_data = bytearray()
         self.sample_rate = 16000 # Default Wyoming sample rate
@@ -76,16 +83,17 @@ class SherpaSenseVoiceHandler(AsyncEventHandler):
             # Convert PCM bytes to float32 numpy array normalized to [-1, 1]
             audio_np = pcm16_to_float32(self.audio_data)
 
-            # Run inference. Without a Transcribe event, pass no language and
-            # no script override so behavior matches upstream (no conversion).
+            # Run inference off the event loop so HTTP requests and /health
+            # keep answering while a Wyoming client is being transcribed.
+            language = self._request_language if self._transcribe_received else None
+            script_override = self.chinese_script_override if self._transcribe_received else None
             try:
-                text, _tag_info = self.engine.transcribe_waveform(
+                text, _tag_info = await asyncio.to_thread(
+                    self._transcribe_blocking,
                     audio_np,
-                    sample_rate=self.sample_rate,
-                    language=self._request_language if self._transcribe_received else None,
-                    chinese_script_override=(
-                        self.chinese_script_override if self._transcribe_received else None
-                    ),
+                    self.sample_rate,
+                    language,
+                    script_override,
                 )
 
                 _LOGGER.info(f"Transcription: {text}")
@@ -130,6 +138,48 @@ class SherpaSenseVoiceHandler(AsyncEventHandler):
 
         return True
 
+    def _transcribe_blocking(self, audio_np, sample_rate: int,
+                             language: Optional[str],
+                             script_override: Optional[str]):
+        if self.transcribe_lock is None:
+            return self.engine.transcribe_waveform(
+                audio_np,
+                sample_rate=sample_rate,
+                language=language,
+                chinese_script_override=script_override,
+            )
+        with self.transcribe_lock:
+            return self.engine.transcribe_waveform(
+                audio_np,
+                sample_rate=sample_rate,
+                language=language,
+                chinese_script_override=script_override,
+            )
+
+
+def create_wyoming_server(
+    engine: SenseVoiceEngine,
+    chinese_script_override: Optional[str] = None,
+    uri: str = "tcp://0.0.0.0:10300",
+    transcribe_lock: Optional[threading.Lock] = None,
+):
+    """Build a Wyoming AsyncServer + handler factory sharing an existing engine."""
+    recognizer = engine.recognizer
+    server = AsyncServer.from_uri(uri)
+
+    def handler_factory(*args, **kwargs):
+        return SherpaSenseVoiceHandler(
+            recognizer,
+            chinese_script_override,
+            *args,
+            engine=engine,
+            transcribe_lock=transcribe_lock,
+            **kwargs,
+        )
+
+    return server, handler_factory
+
+
 async def main():
     parser = argparse.ArgumentParser(description="Wyoming Sherpa-ONNX SenseVoice Server")
     parser.add_argument("--model", required=True, help="Path to the SenseVoice ONNX model file")
@@ -156,7 +206,6 @@ async def main():
         use_itn=args.use_itn,
     )
     _LOGGER.info("Model loaded successfully")
-    recognizer = engine.recognizer
 
     chinese_script_override = None
     if args.traditional_chinese:
@@ -166,13 +215,8 @@ async def main():
         chinese_script_override = "sc"
         _LOGGER.info("Chinese script override: Simplified Chinese (--sc)")
 
-    server = AsyncServer.from_uri(args.uri)
+    server, handler_factory = create_wyoming_server(engine, chinese_script_override, args.uri)
     _LOGGER.info(f"Ready! Listening on {args.uri}")
-
-    # We need a factory to pass the recognizer to the handler
-    def handler_factory(*args_inner, **kwargs_inner):
-        return SherpaSenseVoiceHandler(recognizer, chinese_script_override, *args_inner, **kwargs_inner)
-
     await server.run(handler_factory)
 
 if __name__ == "__main__":

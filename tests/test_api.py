@@ -35,8 +35,8 @@ def _client(app: Any) -> TestClient:
 
 def test_app_version_matches_pyproject() -> None:
     pyproject = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
-    assert pyproject["project"]["version"] == "0.1.1"
-    assert APP_VERSION == "0.1.1"
+    assert pyproject["project"]["version"] == "0.2.0"
+    assert APP_VERSION == "0.2.0"
 
 
 def test_parse_max_concurrency(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -175,7 +175,7 @@ def test_health_ok_with_loaded_engine() -> None:
         "status": "ok",
         "model_loaded": True,
         "mode": "api",
-        "version": "0.1.1",
+        "version": "0.2.0",
     }
 
 
@@ -188,7 +188,7 @@ def test_health_loading_503() -> None:
         "status": "loading",
         "model_loaded": False,
         "mode": "api",
-        "version": "0.1.1",
+        "version": "0.2.0",
     }
 
 
@@ -207,7 +207,7 @@ def test_health_error_503_after_failed_load() -> None:
         "status": "error",
         "model_loaded": False,
         "mode": "api",
-        "version": "0.1.1",
+        "version": "0.2.0",
     }
 
 
