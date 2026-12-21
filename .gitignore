@@ -11,3 +11,5 @@ __pycache__/
 .DS_Store
 .ccode/
 ccode-run*.log
+PLAN.md
+REVIEW.md
