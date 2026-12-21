@@ -10,6 +10,8 @@ Speech-to-text server that turns audio into text on your own machine, running en
 - **Data source:** model weights from [csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09) on Hugging Face (about 226 MiB), downloaded on first start into the `/app/model` folder
 - **Runs as:** a standalone Docker container on CPU only, as non-root user `app`, serving the HTTP API on port `8000` by default, or the Wyoming protocol on port `10300` when `SERVER_MODE=wyoming`
 
+Documentation is also available in [繁體中文](README.zh-HK.md).
+
 ## Features
 
 - **Two ways in:** the same speech engine serves `POST /asr` over HTTP on port `8000` and the original Wyoming protocol on port `10300` (set `SERVER_MODE=wyoming`).
