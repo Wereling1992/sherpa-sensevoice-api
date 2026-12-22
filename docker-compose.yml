@@ -1,7 +1,7 @@
 services:
   sherpa-sensevoice:
     build: .
-    image: sherpa-sensevoice-api:0.2.0
+    image: sherpa-sensevoice-api:0.2.1
     container_name: sherpa-sensevoice-api
     ports:
       - "2068:2068"    # HTTP API (/asr + OpenAI-compatible /v1/audio/transcriptions)

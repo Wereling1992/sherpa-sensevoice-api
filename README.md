@@ -16,6 +16,10 @@ Speech-to-text server that turns audio into text on your own machine, running en
 
 Documentation is also available in [繁體中文](README.zh-HK.md).
 
+## What's new in 0.2.1
+
+- **Smaller Docker image:** apt packages are now installed with `--no-install-recommends`, trimming the image without changing any features.
+
 ## What's new in 0.2.0
 
 - **Three-in-one entrypoint:** `SERVER_MODE=all` is now the default. One process starts the FastAPI server on port `2068` and the Wyoming server on port `10300` on the same event loop, sharing one SenseVoice engine and one lock. `SERVER_MODE=api` and `SERVER_MODE=wyoming` remain for isolated tests or fallback.
@@ -53,7 +57,7 @@ Documentation is also available in [繁體中文](README.zh-HK.md).
      -p 10300:10300 \
      -v sherpa-sensevoice-models:/app/model \
      --restart unless-stopped \
-     wereling1992/sherpa-sensevoice-api:0.2.0
+     wereling1992/sherpa-sensevoice-api:0.2.1
    ```
 
 3. First start downloads the model (about 226 MiB: `model.int8.onnx` and `tokens.txt`) into the `/app/model` volume; later starts reuse it. Watch progress with `docker logs -f sherpa-sensevoice-api`.
@@ -65,7 +69,7 @@ The model is downloaded into the volume, not baked into the image. Keep `sherpa-
 
 The container runs as uid `1000` (`app`). If you prefer a host folder such as `-v "$(pwd)/model:/app/model"`, make sure that folder is writable by uid `1000`, for example `sudo chown -R 1000:1000 ./model`.
 
-Images are published for `linux/amd64` and `linux/arm64`; tags `latest` and `0.2.0` point at the same image. The container's built-in `HEALTHCHECK` calls `/health` every 30 s with a 5 s timeout and 3 retries, after a 120 s start period. In `SERVER_MODE=wyoming` it opens a TCP connection to port `10300` instead.
+Images are published for `linux/amd64` and `linux/arm64`; tags `latest` and `0.2.1` point at the same image. The container's built-in `HEALTHCHECK` calls `/health` every 30 s with a 5 s timeout and 3 retries, after a 120 s start period. In `SERVER_MODE=wyoming` it opens a TCP connection to port `10300` instead.
 
 ### Docker Compose
 
@@ -75,7 +79,7 @@ Images are published for `linux/amd64` and `linux/arm64`; tags `latest` and `0.2
 services:
   sherpa-sensevoice:
     build: .
-    image: sherpa-sensevoice-api:0.2.0
+    image: sherpa-sensevoice-api:0.2.1
     container_name: sherpa-sensevoice-api
     ports:
       - "2068:2068"    # HTTP API (/asr + OpenAI-compatible /v1/audio/transcriptions)
@@ -96,7 +100,7 @@ Run it with:
 docker compose up -d --build
 ```
 
-This builds `sherpa-sensevoice-api:0.2.0` from source, publishes both ports, and keeps the model in `./model`. `--build` rebuilds the local image from the repository.
+This builds `sherpa-sensevoice-api:0.2.1` from source, publishes both ports, and keeps the model in `./model`. `--build` rebuilds the local image from the repository.
 
 ### Home Assistant (Wyoming)
 
@@ -116,7 +120,7 @@ docker run -d \
   -v sherpa-sensevoice-models:/app/model \
   -e SERVER_MODE=wyoming \
   --restart unless-stopped \
-  wereling1992/sherpa-sensevoice-api:0.2.0
+  wereling1992/sherpa-sensevoice-api:0.2.1
 ```
 
 Wyoming mode keeps the upstream behaviour: `Describe`, `Transcribe`, automatic OpenCC by language code, and the `TRADITIONAL_CHINESE` / `SIMPLIFIED_CHINESE` overrides (the same as the upstream `-tc` / `-sc` flags).
@@ -177,13 +181,13 @@ curl -s http://localhost:2068/health
 Model loaded (HTTP 200):
 
 ```json
-{"status":"ok","model_loaded":true,"mode":"all","version":"0.2.0"}
+{"status":"ok","model_loaded":true,"mode":"all","version":"0.2.1"}
 ```
 
 Still loading, or loading failed (HTTP 503):
 
 ```json
-{"status":"loading","model_loaded":false,"mode":"all","version":"0.2.0"}
+{"status":"loading","model_loaded":false,"mode":"all","version":"0.2.1"}
 ```
 
 When loading failed, `status` is `"error"` and the HTTP code is still 503. In `SERVER_MODE=api` the `mode` field is `"api"`; in `all` it is `"all"`.
@@ -191,7 +195,7 @@ When loading failed, `status` is `"error"` and the HTTP code is still 503. In `S
 If `ffmpeg` is not installed, `/health` adds a `warning` field explaining that MP3/WebM uploads are unavailable while WAV uploads still work, for example:
 
 ```json
-{"status":"ok","model_loaded":true,"mode":"all","version":"0.2.0","warning":"ffmpeg not found: mp3/webm uploads are unavailable; WAV uploads still work"}
+{"status":"ok","model_loaded":true,"mode":"all","version":"0.2.1","warning":"ffmpeg not found: mp3/webm uploads are unavailable; WAV uploads still work"}
 ```
 
 ### `POST /v1/audio/transcriptions` (OpenAI-compatible)
@@ -396,14 +400,14 @@ Measured on an Apple M1 (16 GB) Apple Silicon build machine inside a `linux/arm6
 Docker is the simplest route. For a local build:
 
 ```bash
-docker build -t sherpa-sensevoice-api:0.2.0 .
+docker build -t sherpa-sensevoice-api:0.2.1 .
 ```
 
 Multi-architecture build:
 
 ```bash
 docker buildx build --platform linux/amd64,linux/arm64 \
-  -t wereling1992/sherpa-sensevoice-api:0.2.0 --push .
+  -t wereling1992/sherpa-sensevoice-api:0.2.1 --push .
 ```
 
 Running without Docker needs Python 3.11, `ffmpeg` for MP3/WebM uploads, and the dependencies from `pyproject.toml`:
@@ -449,7 +453,7 @@ python3.11 -m venv .venv
 .venv/bin/mypy sensevoice_engine.py api_server.py wyoming_sherpa_sensevoice.py
 ```
 
-There are 198 tests. 178 are unit tests that need no model; 20 are integration tests: 13 start real Docker containers (skipped automatically when the local image `sherpa-sensevoice-api:0.2.0` or `./model/model.int8.onnx` is missing) and 7 start a real `api_server.py` process in `SERVER_MODE=all` (skipped when the model or `ffmpeg` is missing). `download_model.py` is kept verbatim from upstream and is excluded from lint and type checks.
+There are 198 tests. 178 are unit tests that need no model; 20 are integration tests: 13 start real Docker containers (skipped automatically when the local image `sherpa-sensevoice-api:0.2.1` or `./model/model.int8.onnx` is missing) and 7 start a real `api_server.py` process in `SERVER_MODE=all` (skipped when the model or `ffmpeg` is missing). `download_model.py` is kept verbatim from upstream and is excluded from lint and type checks.
 
 Benchmark (`bench/bench_latency.py`, inside the container or a host virtual environment):
 
@@ -458,7 +462,7 @@ docker run --rm --entrypoint python3 \
   -v "$(pwd)/bench:/bench:ro" \
   -v "$(pwd)/model:/app/model:ro" \
   -v /path/to/wavs:/audio:ro \
-  sherpa-sensevoice-api:0.2.0 \
+  sherpa-sensevoice-api:0.2.1 \
   /bench/bench_latency.py \
   --wav /audio/yue.wav /audio/yue-6.wav \
   --repeats 10 --warmup 2 --num-threads 4 \

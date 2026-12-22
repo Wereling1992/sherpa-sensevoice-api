@@ -21,7 +21,7 @@ from starlette.concurrency import run_in_threadpool
 from sensevoice_engine import SenseVoiceEngine
 from wyoming_sherpa_sensevoice import create_wyoming_server
 
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.2.1"
 DEFAULT_LANGUAGE = "yue-HK"
 DEFAULT_MODEL_DIR = "/app/model"
 DEFAULT_PORT = 2068

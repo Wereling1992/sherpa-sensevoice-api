@@ -69,9 +69,9 @@ def test_health_api_mode(monkeypatch: pytest.MonkeyPatch) -> None:
         "status": "ok",
         "model_loaded": True,
         "mode": "api",
-        "version": "0.2.0",
+        "version": "0.2.1",
     }
-    assert APP_VERSION == "0.2.0"
+    assert APP_VERSION == "0.2.1"
 
 
 def test_health_all_mode_reports_all(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -93,7 +93,7 @@ def test_health_all_mode_reports_all(monkeypatch: pytest.MonkeyPatch) -> None:
         resp = client.get("/health")
     assert resp.status_code == 200
     assert resp.json()["mode"] == "all"
-    assert resp.json()["version"] == "0.2.0"
+    assert resp.json()["version"] == "0.2.1"
 
 
 def test_health_warns_when_ffmpeg_missing(monkeypatch: pytest.MonkeyPatch) -> None:

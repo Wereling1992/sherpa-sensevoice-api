@@ -1,6 +1,6 @@
 [project]
 name = "sherpa-sensevoice-api"
-version = "0.2.0"
+version = "0.2.1"
 description = "Sherpa-ONNX SenseVoice Cantonese STT server with HTTP API and Wyoming protocol"
 readme = "README.md"
 license = { file = "LICENSE" }

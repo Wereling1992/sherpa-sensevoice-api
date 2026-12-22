@@ -170,7 +170,7 @@ def test_three_in_one_health_reports_all_mode(all_mode: dict[str, Any]) -> None:
         "status": "ok",
         "model_loaded": True,
         "mode": "all",
-        "version": "0.2.0",
+        "version": "0.2.1",
     }
 
 

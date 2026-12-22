@@ -16,6 +16,10 @@
 
 英文文件見 [README.md](README.md)。
 
+## 0.2.1 有咩新嘢
+
+- **Image 瘦身：** apt 套件改用 `--no-install-recommends` 安裝，縮細 image 而功能不變。
+
 ## 0.2.0 有咩新嘢
 
 - **三合一入口：** `SERVER_MODE=all` 成為預設。同一個 process 喺同一 event loop 開 FastAPI（port `2068`）同 Wyoming server（port `10300`），共用同一個 SenseVoice engine 同 lock。`SERVER_MODE=api` 同 `SERVER_MODE=wyoming` 保留做隔離測試／後備。
@@ -53,7 +57,7 @@
      -p 10300:10300 \
      -v sherpa-sensevoice-models:/app/model \
      --restart unless-stopped \
-     wereling1992/sherpa-sensevoice-api:0.2.0
+     wereling1992/sherpa-sensevoice-api:0.2.1
    ```
 
 3. 第一次啟動會下載模型（約 226 MiB：`model.int8.onnx` 同 `tokens.txt`）到 `/app/model` volume；之後啟動直接重用。用 `docker logs -f sherpa-sensevoice-api` 睇進度。
@@ -65,7 +69,7 @@
 
 Container 以 uid `1000`（`app`）運行。如果你用 host folder，例如 `-v "$(pwd)/model:/app/model"`，要確保 uid `1000` 可以寫入，例如 `sudo chown -R 1000:1000 ./model`。
 
-Image 有 `linux/amd64` 同 `linux/arm64`；tag `latest` 同 `0.2.0` 指住同一個 image。Container 內置 `HEALTHCHECK` 每 30 秒呼叫 `/health`，timeout 5 秒、重試 3 次，啟動寬限期 120 秒。`SERVER_MODE=wyoming` 就改為開 TCP 連線去 port `10300`。
+Image 有 `linux/amd64` 同 `linux/arm64`；tag `latest` 同 `0.2.1` 指住同一個 image。Container 內置 `HEALTHCHECK` 每 30 秒呼叫 `/health`，timeout 5 秒、重試 3 次，啟動寬限期 120 秒。`SERVER_MODE=wyoming` 就改為開 TCP 連線去 port `10300`。
 
 ### Docker Compose
 
@@ -75,7 +79,7 @@ Repo 入面嘅 `docker-compose.yml` 會由原始碼 build image 並直接起三�
 services:
   sherpa-sensevoice:
     build: .
-    image: sherpa-sensevoice-api:0.2.0
+    image: sherpa-sensevoice-api:0.2.1
     container_name: sherpa-sensevoice-api
     ports:
       - "2068:2068"    # HTTP API (/asr + OpenAI-compatible /v1/audio/transcriptions)
@@ -96,7 +100,7 @@ services:
 docker compose up -d --build
 ```
 
-呢個指令會由原始碼 build `sherpa-sensevoice-api:0.2.0`、公開兩個 port，模型放喺 `./model`。`--build` 會由 repo 重新 build 本機 image。
+呢個指令會由原始碼 build `sherpa-sensevoice-api:0.2.1`、公開兩個 port，模型放喺 `./model`。`--build` 會由 repo 重新 build 本機 image。
 
 ### Home Assistant（Wyoming）
 
@@ -116,7 +120,7 @@ docker run -d \
   -v sherpa-sensevoice-models:/app/model \
   -e SERVER_MODE=wyoming \
   --restart unless-stopped \
-  wereling1992/sherpa-sensevoice-api:0.2.0
+  wereling1992/sherpa-sensevoice-api:0.2.1
 ```
 
 Wyoming mode 保持上游行為：`Describe`、`Transcribe`、按 language code 自動 OpenCC，以及 `TRADITIONAL_CHINESE`／`SIMPLIFIED_CHINESE` 覆寫（同上游 `-tc`／`-sc` flag 一樣）。
@@ -177,13 +181,13 @@ curl -s http://localhost:2068/health
 模型已載入（HTTP 200）：
 
 ```json
-{"status":"ok","model_loaded":true,"mode":"all","version":"0.2.0"}
+{"status":"ok","model_loaded":true,"mode":"all","version":"0.2.1"}
 ```
 
 載入中或載入失敗（HTTP 503）：
 
 ```json
-{"status":"loading","model_loaded":false,"mode":"all","version":"0.2.0"}
+{"status":"loading","model_loaded":false,"mode":"all","version":"0.2.1"}
 ```
 
 載入失敗時 `status` 係 `"error"`，HTTP code 仍然係 503。`SERVER_MODE=api` 時 `mode` 係 `"api"`，`all` 時係 `"all"`。
@@ -191,7 +195,7 @@ curl -s http://localhost:2068/health
 如果冇安裝 `ffmpeg`，`/health` 會多個 `warning` 欄位，講明 MP3／WebM 上傳唔可以用，但 WAV 照常，例如：
 
 ```json
-{"status":"ok","model_loaded":true,"mode":"all","version":"0.2.0","warning":"ffmpeg not found: mp3/webm uploads are unavailable; WAV uploads still work"}
+{"status":"ok","model_loaded":true,"mode":"all","version":"0.2.1","warning":"ffmpeg not found: mp3/webm uploads are unavailable; WAV uploads still work"}
 ```
 
 ### `POST /v1/audio/transcriptions`（OpenAI-compatible）
@@ -396,14 +400,14 @@ Raw WAV body 一樣可以，只要唔係用 form 送，例如 `curl -H 'Content-
 Docker 係最簡單。本機 build：
 
 ```bash
-docker build -t sherpa-sensevoice-api:0.2.0 .
+docker build -t sherpa-sensevoice-api:0.2.1 .
 ```
 
 多架構 build：
 
 ```bash
 docker buildx build --platform linux/amd64,linux/arm64 \
-  -t wereling1992/sherpa-sensevoice-api:0.2.0 --push .
+  -t wereling1992/sherpa-sensevoice-api:0.2.1 --push .
 ```
 
 唔用 Docker 就需要 Python 3.11、`ffmpeg`（MP3／WebM 上傳用）同 `pyproject.toml` 嘅依賴：
@@ -449,7 +453,7 @@ python3.11 -m venv .venv
 .venv/bin/mypy sensevoice_engine.py api_server.py wyoming_sherpa_sensevoice.py
 ```
 
-總共有 198 個測試。178 個係唔使模型嘅單元測試；20 個係整合測試：13 個會起真 Docker container（本機冇 image `sherpa-sensevoice-api:0.2.0` 或者 `./model/model.int8.onnx` 就會自動略過），7 個會以 `SERVER_MODE=all` 起真 `api_server.py` process（冇模型或 `ffmpeg` 就略過）。`download_model.py` 由上游原封保留，唔納入 lint 同型別檢查。
+總共有 198 個測試。178 個係唔使模型嘅單元測試；20 個係整合測試：13 個會起真 Docker container（本機冇 image `sherpa-sensevoice-api:0.2.1` 或者 `./model/model.int8.onnx` 就會自動略過），7 個會以 `SERVER_MODE=all` 起真 `api_server.py` process（冇模型或 `ffmpeg` 就略過）。`download_model.py` 由上游原封保留，唔納入 lint 同型別檢查。
 
 Benchmark（`bench/bench_latency.py`，可以喺 container 內或者 host 虛擬環境跑）：
 
@@ -458,7 +462,7 @@ docker run --rm --entrypoint python3 \
   -v "$(pwd)/bench:/bench:ro" \
   -v "$(pwd)/model:/app/model:ro" \
   -v /path/to/wavs:/audio:ro \
-  sherpa-sensevoice-api:0.2.0 \
+  sherpa-sensevoice-api:0.2.1 \
   /bench/bench_latency.py \
   --wav /audio/yue.wav /audio/yue-6.wav \
   --repeats 10 --warmup 2 --num-threads 4 \
